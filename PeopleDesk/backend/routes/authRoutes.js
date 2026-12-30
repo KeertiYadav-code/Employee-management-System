@@ -7,10 +7,15 @@ const {
   loginUser,
 } = require("../controllers/authController");
 
+const {
+  registerValidation,
+  loginValidation,
+} = require("../validators/authValidator");
+
 // Register
-router.post("/register", registerUser);
+router.post("/register", registerValidation, registerUser);
 
 // Login
-router.post("/login", loginUser);
+router.post("/login", loginValidation, loginUser);
 
 module.exports = router;

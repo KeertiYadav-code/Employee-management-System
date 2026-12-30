@@ -2,68 +2,99 @@
 const Attendance = require("../models/Attendance");
 const Employee = require("../models/Employee");
 
-// Helper: Get today's date range
-const getTodayRange = () => {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
+// Get IST calendar day's UTC boundaries
+const getISTDayRange = (date = new Date()) => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
 
-  const end = new Date(start);
-  end.setDate(end.getDate() + 1);
+  const dateParts = Object.fromEntries(
+    parts.map(({ type, value }) => [type, value])
+  );
 
-  return { $gte: start, $lt: end };
+  const year = Number(dateParts.year);
+  const month = Number(dateParts.month);
+  const day = Number(dateParts.day);
+
+  const start = new Date(
+    Date.UTC(year, month - 1, day) - 330 * 60 * 1000
+  );
+
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+
+  return { start, end };
+};
+
+// Find the logged-in employee's linked profile
+const getLoggedInEmployee = async (userId) => {
+  return Employee.findOne({
+    user: userId,
+    status: "Active",
+  });
+};
+
+// Validate YYYY-MM-DD calendar dates
+const isValidDate = (date) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+
+  const parsed = new Date(`${date}T00:00:00Z`);
+
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === date
+  );
 };
 
 // 1. EMPLOYEE CHECK-IN
 const checkIn = async (req, res) => {
   try {
-    const { employeeId } = req.body;
-
-    if (!employeeId) {
-      return res.status(400).json({
+    if (req.user.role !== "employee") {
+      return res.status(403).json({
         success: false,
-        message: "Employee ID is required",
+        message: "Only employees can check in",
       });
     }
 
-    const employee = await Employee.findById(employeeId);
+    const employee = await getLoggedInEmployee(req.user._id);
 
     if (!employee) {
       return res.status(404).json({
         success: false,
-        message: "Employee not found",
+        message: "Active employee profile not found",
       });
     }
 
-    const today = getTodayRange();
-
-    const existingAttendance = await Attendance.findOne({
-      employee: employeeId,
-      date: today,
-    });
-
-    if (existingAttendance) {
-      return res.status(409).json({
-        success: false,
-        message: "Employee has already checked in today",
-      });
-    }
+    const now = new Date();
+    const { start, end } = getISTDayRange(now);
 
     const attendance = await Attendance.create({
-      employee: employeeId,
-      date: new Date(),
-      checkIn: new Date(),
+      employee: employee._id,
+      date: start,
+      checkIn: now,
       status: "Present",
     });
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: "Check-in successful",
       attendance,
     });
   } catch (error) {
-    res.status(500).json({
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "You have already checked in today",
+      });
+    }
+
+    return res.status(500).json({
       success: false,
-      message: error.message,
+      message: "Unable to process check-in",
     });
   }
 };
@@ -71,48 +102,65 @@ const checkIn = async (req, res) => {
 // 2. EMPLOYEE CHECK-OUT
 const checkOut = async (req, res) => {
   try {
-    const { employeeId } = req.body;
-
-    if (!employeeId) {
-      return res.status(400).json({
+    if (req.user.role !== "employee") {
+      return res.status(403).json({
         success: false,
-        message: "Employee ID is required",
+        message: "Only employees can check out",
       });
     }
 
-    const today = getTodayRange();
+    const employee = await getLoggedInEmployee(req.user._id);
 
-    const attendance = await Attendance.findOne({
-      employee: employeeId,
-      date: today,
-    });
-
-    if (!attendance) {
+    if (!employee) {
       return res.status(404).json({
         success: false,
-        message: "Please check in first",
+        message: "Active employee profile not found",
       });
     }
 
-    if (attendance.checkOut) {
+    const now = new Date();
+    const { start, end } = getISTDayRange(now);
+
+    const attendance = await Attendance.findOneAndUpdate(
+      {
+        employee: employee._id,
+        date: { $gte: start, $lt: end },
+        checkOut: null,
+      },
+      {
+        $set: { checkOut: now },
+      },
+      { new: true }
+    );
+
+    if (!attendance) {
+      const existing = await Attendance.findOne({
+        employee: employee._id,
+        date: { $gte: start, $lt: end },
+      });
+
+      if (!existing) {
+        return res.status(404).json({
+          success: false,
+          message: "Please check in first",
+        });
+      }
+
       return res.status(409).json({
         success: false,
-        message: "Employee has already checked out",
+        message: "You have already checked out",
       });
     }
 
-    attendance.checkOut = new Date();
-    await attendance.save();
-
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Check-out successful",
       attendance,
     });
   } catch (error) {
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
-      message: error.message,
+      message: "Unable to process check-out",
     });
   }
 };
@@ -124,24 +172,58 @@ const getAttendance = async (req, res) => {
 
     const filter = {};
 
-    if (employeeId) filter.employee = employeeId;
-    if (status) filter.status = status;
+    if (req.user.role === "employee") {
+      const employee = await getLoggedInEmployee(req.user._id);
 
-    if (date) {
-      const selectedDate = new Date(date);
-
-      if (Number.isNaN(selectedDate.getTime())) {
-        return res.status(400).json({
+      if (!employee) {
+        return res.status(404).json({
           success: false,
-          message: "Invalid date",
+          message: "Active employee profile not found",
         });
       }
 
-      const start = new Date(selectedDate);
-      start.setHours(0, 0, 0, 0);
+      // Employees can only access their own records
+      filter.employee = employee._id;
+    } else if (req.user.role === "admin") {
+      if (employeeId) {
+        if (!/^[0-9a-fA-F]{24}$/.test(employeeId)) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid employee ID",
+          });
+        }
 
-      const end = new Date(start);
-      end.setDate(end.getDate() + 1);
+        filter.employee = employeeId;
+      }
+    } else {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have permission to view attendance",
+      });
+    }
+
+    if (status) {
+      if (!["Present", "Absent", "Half Day"].includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid attendance status",
+        });
+      }
+
+      filter.status = status;
+    }
+
+    if (date) {
+      if (!isValidDate(date)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid date. Use YYYY-MM-DD format",
+        });
+      }
+
+      // Parse requested calendar date as IST midnight
+      const selectedDate = new Date(`${date}T00:00:00+05:30`);
+      const { start, end } = getISTDayRange(selectedDate);
 
       filter.date = { $gte: start, $lt: end };
     }
@@ -150,15 +232,15 @@ const getAttendance = async (req, res) => {
       .populate("employee", "name email department designation")
       .sort({ date: -1 });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       totalRecords: records.length,
       records,
     });
   } catch (error) {
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
-      message: error.message,
+      message: "Unable to fetch attendance records",
     });
   }
 };

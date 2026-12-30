@@ -1,8 +1,14 @@
-
 const mongoose = require("mongoose");
 
 const employeeSchema = new mongoose.Schema(
   {
+    user: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      unique: true,
+      sparse: true,
+    },
+
     name: {
       type: String,
       required: [true, "Employee name is required"],

@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 
@@ -9,13 +8,15 @@ const {
 } = require("../controllers/attendanceController");
 
 const { protect } = require("../middleware/authMiddleware");
-const authorizeRoles = require("../middleware/roleMiddleware");
 
-// All attendance routes require Admin login
-router.use(protect, authorizeRoles("admin"));
+// All attendance routes require authentication
+router.use(protect);
 
+// Employee: own check-in/check-out
 router.post("/checkin", checkIn);
 router.post("/checkout", checkOut);
+
+// Employee: own records | Admin: all records
 router.get("/", getAttendance);
 
 module.exports = router;

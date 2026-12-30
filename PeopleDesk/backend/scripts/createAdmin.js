@@ -1,4 +1,6 @@
 
+
+
 const dotenv = require("dotenv");
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
@@ -8,36 +10,58 @@ dotenv.config();
 
 const createAdmin = async () => {
   try {
-    await mongoose.connect(process.env.MONGO_URI);
+    const { MONGO_URI, ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
 
-    const adminEmail = "admin@peopledesk.com";
-
-    const existingAdmin = await User.findOne({
-      email: adminEmail,
-    });
-
-    if (existingAdmin) {
-      console.log("Admin account already exists!");
-      return;
+    if (!MONGO_URI || !ADMIN_EMAIL || !ADMIN_PASSWORD) {
+      throw new Error("MONGO_URI, ADMIN_EMAIL and ADMIN_PASSWORD are required.");
     }
 
-    const hashedPassword = await bcrypt.hash(
-      "Admin@12345",
-      10
-    );
+    if (ADMIN_PASSWORD.length < 16) {
+      throw new Error("ADMIN_PASSWORD must be at least 16 characters long.");
+    }
 
-    await User.create({
-      name: "PeopleDesk Admin",
-      email: adminEmail,
-      password: hashedPassword,
-      role: "admin",
-    });
+    await mongoose.connect(MONGO_URI);
 
-    console.log("Admin account created successfully!");
+    const email = ADMIN_EMAIL.trim().toLowerCase();
+
+    const existingUser = await User.findOne({ email });
+
+    const hashedPassword = await bcrypt.hash(ADMIN_PASSWORD, 12);
+
+    if (existingUser) {
+      if (existingUser.role !== "admin") {
+        throw new Error("This email already belongs to a non-admin account.");
+      }
+
+      const passwordMatches = await bcrypt.compare(
+        ADMIN_PASSWORD,
+        existingUser.password
+      );
+
+      if (!passwordMatches) {
+        existingUser.password = hashedPassword;
+        await existingUser.save();
+        console.log("Existing admin password updated successfully.");
+      } else {
+        console.log("Admin account already exists with the configured password.");
+      }
+    } else {
+      await User.create({
+        name: "PeopleDesk Admin",
+        email,
+        password: hashedPassword,
+        role: "admin",
+      });
+
+      console.log("Admin account created successfully.");
+    }
   } catch (error) {
-    console.error("Admin creation failed:", error.message);
+    console.error("Admin setup failed:", error.message);
+    process.exitCode = 1;
   } finally {
-    await mongoose.disconnect();
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
+    }
   }
 };
 
